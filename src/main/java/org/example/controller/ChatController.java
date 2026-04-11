@@ -83,7 +83,7 @@ public class ChatController {
             DashScopeApi dashScopeApi = chatService.createDashScopeApi();
             DashScopeChatModel chatModel = chatService.createStandardChatModel(dashScopeApi);
 
-            // 记录可用工具
+            // 记录可用的mcp工具
             chatService.logAvailableTools();
 
             logger.info("开始 ReactAgent 对话（支持自动工具调用）");
@@ -99,8 +99,7 @@ public class ChatController {
 
             // 更新会话历史
             session.addMessage(request.getQuestion(), fullAnswer);
-            logger.info("已更新会话历史 - SessionId: {}, 当前消息对数: {}",
-                    request.getId(), session.getMessagePairCount());
+            logger.info("已更新会话历史 - SessionId: {}, 当前消息对数: {}", request.getId(), session.getMessagePairCount());
 
             return ResponseEntity.ok(ApiResponse.success(ChatResponse.success(fullAnswer)));
 
@@ -304,9 +303,10 @@ public class ChatController {
                 ToolCallback[] toolCallbacks = tools.getToolCallbacks();
 
                 emitter.send(SseEmitter.event().name("message").data(SseMessage.content("正在读取告警并拆解任务...\n")));
-                
+
                 // 调用 AiOpsService 执行分析流程
-                Optional<OverAllState> overAllStateOptional = aiOpsService.executeAiOpsAnalysis(chatModel, toolCallbacks);
+                Optional<OverAllState> overAllStateOptional = aiOpsService.executeAiOpsAnalysis(chatModel,
+                        toolCallbacks);
 
                 if (overAllStateOptional.isEmpty()) {
                     emitter.send(SseEmitter.event().name("message")
@@ -325,28 +325,28 @@ public class ChatController {
                 if (finalReportOptional.isPresent()) {
                     String finalReportText = finalReportOptional.get();
                     logger.info("提取到 Planner 最终报告，长度: {}", finalReportText.length());
-                    
+
                     // 发送分隔线
                     emitter.send(SseEmitter.event().name("message")
                             .data(SseMessage.content("\n\n" + "=".repeat(60) + "\n"), MediaType.APPLICATION_JSON));
-                    
+
                     // 发送完整的告警分析报告
                     emitter.send(SseEmitter.event().name("message")
                             .data(SseMessage.content("📋 **告警分析报告**\n\n"), MediaType.APPLICATION_JSON));
-                    
+
                     int chunkSize = 50;
                     for (int i = 0; i < finalReportText.length(); i += chunkSize) {
                         int end = Math.min(i + chunkSize, finalReportText.length());
                         String chunk = finalReportText.substring(i, end);
-                        
+
                         emitter.send(SseEmitter.event().name("message")
                                 .data(SseMessage.content(chunk), MediaType.APPLICATION_JSON));
                     }
-                    
+
                     // 发送结束分隔线
                     emitter.send(SseEmitter.event().name("message")
                             .data(SseMessage.content("\n" + "=".repeat(60) + "\n\n"), MediaType.APPLICATION_JSON));
-                    
+
                     logger.info("最终报告已完整输出");
                 } else {
                     logger.warn("未能提取到 Planner 最终报告");
