@@ -54,7 +54,7 @@ spring:
           max-interval: 10000
     mcp:
       client:
-        enabled: false
+        enabled: ${MCP_CLIENT_ENABLED:true}
         name: tencent-mcp-server
         version: 1.0.0
         request-timeout: 60s
@@ -62,8 +62,8 @@ spring:
         sse:
           connections:
             tencent-cls:
-              url: https://mcp-api.tencent-cloud.com
-              sse-endpoint: /sse/2c895b6860a76204
+              url: ${TENCENT_CLS_MCP_URL:https://mcp-api.tencent-cloud.com}
+              sse-endpoint: ${TENCENT_CLS_MCP_SSE_ENDPOINT:/sse/2c895b6860a76204}
 
 dashscope:
   api:
@@ -82,12 +82,8 @@ rag:
   log-final-prompt: true
 
 prometheus:
-  base-url: http://localhost:9090
-  timeout: 10
-  mock-enabled: true
-
-cls:
-  mock-enabled: true
+  base-url: ${PROMETHEUS_BASE_URL:http://localhost:9090}
+  timeout: ${PROMETHEUS_TIMEOUT:10}
 
 jwt:
   secret: ${JWT_SECRET:change-this-secret-to-at-least-32-bytes-long}

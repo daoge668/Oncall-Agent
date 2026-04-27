@@ -7,7 +7,6 @@ import com.alibaba.cloud.ai.graph.agent.flow.agent.SupervisorAgent;
 import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
 import org.example.agent.tool.DateTimeTools;
 import org.example.agent.tool.InternalDocsTools;
-import org.example.agent.tool.QueryLogsTools;
 import org.example.agent.tool.QueryMetricsTools;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -36,9 +35,6 @@ public class AiOpsService {
 
     @Autowired
     private QueryMetricsTools queryMetricsTools;
-
-    @Autowired(required = false) // Mock 模式下才注册
-    private QueryLogsTools queryLogsTools;
 
     /**
      * 执行 AI Ops 告警分析流程
@@ -125,18 +121,8 @@ public class AiOpsService {
                 .build();
     }
 
-    /**
-     * 动态构建方法工具数组
-     * 根据 cls.mock-enabled 决定是否包含 QueryLogsTools
-     */
     private Object[] buildMethodToolsArray() {
-        if (queryLogsTools != null) {
-            // Mock 模式：包含 QueryLogsTools
-            return new Object[] { dateTimeTools, internalDocsTools, queryMetricsTools, queryLogsTools };
-        } else {
-            // 真实模式：不包含 QueryLogsTools（由 MCP 提供日志查询功能）
-            return new Object[] { dateTimeTools, internalDocsTools, queryMetricsTools };
-        }
+        return new Object[] { dateTimeTools, internalDocsTools, queryMetricsTools };
     }
 
     /**
