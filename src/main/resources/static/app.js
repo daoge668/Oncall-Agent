@@ -411,6 +411,8 @@ class SuperBizAgentApp {
             } else if (messageData.type === 'content') {
                 fullResponse += messageData.data || '';
                 this.updateStreamingMessage(assistantElement, fullResponse);
+            } else if (messageData.type === 'status') {
+                this.appendMessageStatus(assistantElement, messageData.data || '');
             } else if (messageData.type === 'done') {
                 if (messageData.data) this.sessionId = messageData.data;
                 this.handleStreamComplete(assistantElement, fullResponse);
@@ -478,6 +480,32 @@ class SuperBizAgentApp {
         const contentEl = messageElement.querySelector('.message-content');
         contentEl.classList.add('streaming');
         contentEl.textContent = content;
+        this.scrollToBottom();
+    }
+
+    appendMessageStatus(messageElement, text) {
+        if (!messageElement || !text) return;
+        const wrapper = messageElement.querySelector('.message-content-wrapper');
+        if (!wrapper) return;
+
+        let statusList = wrapper.querySelector('.message-status-list');
+        if (!statusList) {
+            statusList = document.createElement('div');
+            statusList.className = 'message-status-list';
+            wrapper.appendChild(statusList);
+        }
+
+        const last = statusList.lastElementChild;
+        if (last && last.textContent === text) return;
+
+        const item = document.createElement('div');
+        item.className = 'message-status-item';
+        item.textContent = text;
+        statusList.appendChild(item);
+
+        while (statusList.children.length > 5) {
+            statusList.removeChild(statusList.firstElementChild);
+        }
         this.scrollToBottom();
     }
 

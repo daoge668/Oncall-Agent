@@ -34,8 +34,10 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
 
 import java.io.IOException;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -110,10 +112,11 @@ public class ChatController {
                 String systemPrompt = chatService.buildSystemPrompt(promptContext);
                 ReactAgent agent = chatService.createReactAgent(chatModel, systemPrompt);
                 StringBuilder fullAnswerBuilder = new StringBuilder();
+                Set<String> announcedTools = new HashSet<>();
                 Flux<NodeOutput> stream = agent.stream(request.getQuestion());
 
                 stream.subscribe(
-                        output -> handleStreamOutput(emitter, output, fullAnswerBuilder),
+                        output -> handleStreamOutput(emitter, output, fullAnswerBuilder, announcedTools),
                         error -> {
                             logger.error("ReactAgent 流式对话失败", error);
                             try {
@@ -128,7 +131,11 @@ public class ChatController {
                         () -> {
                             try {
                                 String fullAnswer = fullAnswerBuilder.toString();
-                                chatHistoryService.appendExchange(session, request.getQuestion(), fullAnswer);
+                                chatHistoryService.appendExchange(
+                                        session,
+                                        request.getQuestion(),
+                                        fullAnswer,
+                                        status -> sendStatus(emitter, status));
                                 emitter.send(SseEmitter.event()
                                         .name("message")
                                         .data(SseMessage.done(session.getId()), MediaType.APPLICATION_JSON));
@@ -270,7 +277,10 @@ public class ChatController {
         return emitter;
     }
 
-    private void handleStreamOutput(SseEmitter emitter, NodeOutput output, StringBuilder fullAnswerBuilder) {
+    private void handleStreamOutput(SseEmitter emitter,
+                                    NodeOutput output,
+                                    StringBuilder fullAnswerBuilder,
+                                    Set<String> announcedTools) {
         try {
             if (output instanceof StreamingOutput streamingOutput) {
                 OutputType type = streamingOutput.getOutputType();
@@ -282,10 +292,35 @@ public class ChatController {
                                 .name("message")
                                 .data(SseMessage.content(chunk), MediaType.APPLICATION_JSON));
                     }
+                } else if (type == OutputType.AGENT_TOOL_STREAMING) {
+                    String toolName = readableNodeName(output);
+                    if (announcedTools.add(toolName)) {
+                        sendStatus(emitter, "正在调用工具: " + toolName);
+                    }
                 } else if (type == OutputType.AGENT_TOOL_FINISHED) {
+                    String toolName = readableNodeName(output);
                     logger.info("工具调用完成: {}", output.node());
+                    sendStatus(emitter, "工具调用完成: " + toolName);
                 }
             }
+        } catch (IOException e) {
+            throw new RuntimeException(e);
+        }
+    }
+
+    private String readableNodeName(NodeOutput output) {
+        String node = String.valueOf(output.node());
+        if (node == null || node.isBlank() || "null".equals(node)) {
+            return "外部工具";
+        }
+        return node.length() > 80 ? node.substring(0, 80) + "..." : node;
+    }
+
+    private void sendStatus(SseEmitter emitter, String status) {
+        try {
+            emitter.send(SseEmitter.event()
+                    .name("message")
+                    .data(SseMessage.status(status), MediaType.APPLICATION_JSON));
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
@@ -368,6 +403,13 @@ public class ChatController {
             SseMessage message = new SseMessage();
             message.setType("error");
             message.setData(errorMessage);
+            return message;
+        }
+
+        public static SseMessage status(String status) {
+            SseMessage message = new SseMessage();
+            message.setType("status");
+            message.setData(status);
             return message;
         }
 

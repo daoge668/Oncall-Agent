@@ -16,6 +16,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.Consumer;
 
 @Service
 public class ChatHistoryService {
@@ -74,12 +75,17 @@ public class ChatHistoryService {
 
     @Transactional
     public void appendExchange(ChatSession session, String question, String answer) {
+        appendExchange(session, question, answer, null);
+    }
+
+    @Transactional
+    public void appendExchange(ChatSession session, String question, String answer, Consumer<String> statusConsumer) {
         long next = messageRepository.findMaxSequenceNo(session.getId()) + 1;
         messageRepository.save(newMessage(session, "user", question, next));
         messageRepository.save(newMessage(session, "assistant", answer == null ? "" : answer, next + 1));
         session.setTitle(buildTitle(question));
         sessionRepository.save(session);
-        compressSessionContextIfNeeded(session.getId());
+        compressSessionContextIfNeeded(session.getId(), statusConsumer);
     }
 
     @Transactional
@@ -144,7 +150,7 @@ public class ChatHistoryService {
         return sessionRepository.save(session);
     }
 
-    private void compressSessionContextIfNeeded(String sessionId) {
+    private void compressSessionContextIfNeeded(String sessionId, Consumer<String> statusConsumer) {
         if (!summaryEnabled) {
             return;
         }
@@ -174,8 +180,12 @@ public class ChatHistoryService {
             List<Map<String, String>> messagesToSummarize = candidates.stream()
                     .map(message -> Map.of("role", message.getRole(), "content", message.getContent()))
                     .toList();
+            notifyStatus(statusConsumer, String.format(
+                    "达到上下文窗口，正在压缩较早 %d 轮对话...",
+                    compressAfterPairs));
             String newSummary = chatService.summarizeContext(session.getSummary(), messagesToSummarize, summaryMaxToken);
             if (newSummary == null || newSummary.isBlank()) {
+                notifyStatus(statusConsumer, "背景信息压缩未生成有效摘要，本轮回复已保存。");
                 return;
             }
 
@@ -183,9 +193,19 @@ public class ChatHistoryService {
             session.setSummary(newSummary.trim());
             session.setSummaryUptoSequenceNo(lastCompressedSequence);
             sessionRepository.save(session);
+            notifyStatus(statusConsumer, String.format(
+                    "背景信息压缩完成，摘要已覆盖到第 %d 条消息。",
+                    lastCompressedSequence));
         } catch (Exception e) {
+            notifyStatus(statusConsumer, "背景信息压缩失败，本轮回复已保存，下一轮会继续尝试。");
             org.slf4j.LoggerFactory.getLogger(ChatHistoryService.class)
                     .warn("Failed to compress chat context for session {}", sessionId, e);
+        }
+    }
+
+    private void notifyStatus(Consumer<String> statusConsumer, String message) {
+        if (statusConsumer != null) {
+            statusConsumer.accept(message);
         }
     }
 

@@ -10,11 +10,15 @@ import org.springframework.security.core.authority.AuthorityUtils;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 
 @Component
 public class JwtAuthenticationFilter extends OncePerRequestFilter {
+    private static final Logger log = LoggerFactory.getLogger(JwtAuthenticationFilter.class);
+
     private final JwtService jwtService;
 
     public JwtAuthenticationFilter(JwtService jwtService) {
@@ -30,8 +34,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
             try {
                 Claims claims = jwtService.parse(token);
                 if (!jwtService.isBlacklisted(claims.getId())) {
-                    Number rawUserId = claims.get("uid", Number.class);
-                    Long userId = rawUserId.longValue();
+                    Long userId = readUserId(claims);
                     String username = claims.getSubject();
                     String nickname = claims.get("nickname", String.class);
                     CurrentUser principal = new CurrentUser(userId, username, nickname);
@@ -41,10 +44,22 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                             AuthorityUtils.createAuthorityList("ROLE_USER"));
                     SecurityContextHolder.getContext().setAuthentication(authentication);
                 }
-            } catch (Exception ignored) {
+            } catch (Exception e) {
+                log.warn("JWT authentication failed: {}", e.getMessage());
                 SecurityContextHolder.clearContext();
             }
         }
         filterChain.doFilter(request, response);
+    }
+
+    private Long readUserId(Claims claims) {
+        Object rawUserId = claims.get("uid");
+        if (rawUserId instanceof Number number) {
+            return number.longValue();
+        }
+        if (rawUserId instanceof String value) {
+            return Long.parseLong(value);
+        }
+        throw new IllegalArgumentException("JWT uid claim is missing or invalid");
     }
 }

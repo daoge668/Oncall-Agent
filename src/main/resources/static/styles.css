@@ -581,6 +581,26 @@ body {
     animation: spin 1s linear infinite;
 }
 
+.message-status-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.message-status-item {
+    width: fit-content;
+    max-width: 100%;
+    color: #5f6368;
+    background: #f1f3f4;
+    border: 1px solid #e0e3e7;
+    border-radius: 6px;
+    padding: 5px 8px;
+    font-size: 12px;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
 @keyframes spin {
     from {
         transform: rotate(0deg);
