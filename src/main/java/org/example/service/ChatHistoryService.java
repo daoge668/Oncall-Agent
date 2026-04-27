@@ -25,16 +25,16 @@ public class ChatHistoryService {
     private final ChatMessageRepository messageRepository;
     private final ChatService chatService;
 
-    @Value("${chat.context.recent-pairs:20}")
+    @Value("${chat.context.recent-pairs}")
     private int recentPairs;
 
-    @Value("${chat.context.compress-after-pairs:10}")
+    @Value("${chat.context.compress-after-pairs}")
     private int compressAfterPairs;
 
-    @Value("${chat.context.summary-max-token:1200}")
+    @Value("${chat.context.summary-max-token}")
     private int summaryMaxToken;
 
-    @Value("${chat.context.summary-enabled:true}")
+    @Value("${chat.context.summary-enabled}")
     private boolean summaryEnabled;
 
     public ChatHistoryService(UserRepository userRepository,
