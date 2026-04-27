@@ -66,6 +66,10 @@ REDIS_PORT=6379
 REDIS_PASSWORD=
 JWT_SECRET=change-this-secret-to-at-least-32-bytes-long
 JWT_EXPIRE_MINUTES=120
+CHAT_CONTEXT_RECENT_PAIRS=20
+CHAT_CONTEXT_COMPRESS_AFTER_PAIRS=10
+CHAT_CONTEXT_SUMMARY_MAX_TOKEN=1200
+CHAT_CONTEXT_SUMMARY_ENABLED=true
 DASHSCOPE_API_KEY=your-api-key
 ```
 
@@ -133,4 +137,10 @@ History:
 - `POST /api/chat/clear`
 - `DELETE /api/chat/sessions/{sessionId}`
 
-Chat sessions and messages are stored in MySQL. Prompt context uses the latest 6 user/assistant pairs and does not delete older database history.
+Chat sessions and messages are stored in MySQL. Prompt context keeps up to 20 uncompressed user/assistant pairs. With the default settings, the first compression happens after the 20th pair is saved: pairs 1-10 are merged into the rolling summary, while pairs 11-20 remain as original messages. Full original messages are never deleted by context compression.
+
+For an existing database created before rolling summaries were added, run:
+
+```bash
+mysql -uroot -p super_biz_agent < sql/alter-chat-session-summary.sql
+```

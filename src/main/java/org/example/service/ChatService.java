@@ -63,7 +63,7 @@ public class ChatService {
         return createChatModel(dashScopeApi, 0.7, 2000, 0.9);
     }
 
-    public String buildSystemPrompt(List<Map<String, String>> history) {
+    public String buildSystemPrompt(ChatHistoryService.PromptContext context) {
         StringBuilder prompt = new StringBuilder();
         prompt.append("你是一个专业的智能 OnCall 助手，可以获取当前时间、搜索内部文档、查询 Prometheus 活动告警，并通过 MCP 工具查询外部日志系统。\n");
         prompt.append("当用户询问时间相关问题时，使用 getCurrentDateTime 工具。\n");
@@ -71,6 +71,14 @@ public class ChatService {
         prompt.append("当用户需要查询 Prometheus 告警、监控指标或系统告警状态时，使用 queryPrometheusAlerts 工具；该工具直接调用真实 Prometheus API，不使用 mock 数据。\n");
         prompt.append("当用户需要查询腾讯云 CLS 或其他日志时，使用 MCP 提供的日志工具，不要使用本地 mock 日志工具。\n\n");
 
+        if (context.summary() != null && !context.summary().isBlank()) {
+            prompt.append("--- 压缩背景信息 ---\n");
+            prompt.append(context.summary()).append("\n");
+            prompt.append("--- 压缩背景信息结束 ---\n\n");
+            prompt.append("压缩背景信息是较早对话的长期背景；最近原始对话优先级更高，如二者冲突，以最近原始对话为准。\n\n");
+        }
+
+        List<Map<String, String>> history = context.recentMessages();
         if (!history.isEmpty()) {
             prompt.append("--- 对话历史 ---\n");
             for (Map<String, String> msg : history) {
@@ -87,6 +95,42 @@ public class ChatService {
 
         prompt.append("请基于以上对话历史，回答用户的新问题。");
         return prompt.toString();
+    }
+
+    public String summarizeContext(String previousSummary, List<Map<String, String>> messages, int maxToken) throws GraphRunnerException {
+        DashScopeApi dashScopeApi = createDashScopeApi();
+        DashScopeChatModel summaryModel = createChatModel(dashScopeApi, 0.2, maxToken, 0.8);
+        ReactAgent summaryAgent = ReactAgent.builder()
+                .name("context_summary_agent")
+                .model(summaryModel)
+                .systemPrompt(buildSummarySystemPrompt())
+                .methodTools(new Object[]{})
+                .tools(new ToolCallback[]{})
+                .build();
+
+        AssistantMessage response = summaryAgent.call(buildSummaryUserPrompt(previousSummary, messages));
+        return response.getText();
+    }
+
+    private String buildSummarySystemPrompt() {
+        return """
+                你负责维护聊天会话的滚动背景摘要。请把旧摘要与新增对话合并为一份精炼摘要。
+                必须保留：用户目标和偏好、已确认事实、账号/系统/服务名等关键上下文、已执行排查步骤和结论、未解决问题和待办、工具调用得到的重要结果。
+                必须剔除：寒暄、重复解释、临时措辞、与后续决策无关的长篇原文。
+                输出要求：只输出摘要正文；使用中文；结构清晰；不要编造未出现的信息；如果新增对话没有有效长期信息，保留旧摘要即可。
+                """;
+    }
+
+    private String buildSummaryUserPrompt(String previousSummary, List<Map<String, String>> messages) {
+        StringBuilder builder = new StringBuilder();
+        builder.append("旧摘要：\n");
+        builder.append(previousSummary == null || previousSummary.isBlank() ? "（无）" : previousSummary).append("\n\n");
+        builder.append("本次需要压缩进摘要的对话：\n");
+        for (Map<String, String> message : messages) {
+            builder.append(message.get("role")).append(": ").append(message.get("content")).append("\n");
+        }
+        builder.append("\n请输出合并后的新摘要。");
+        return builder.toString();
     }
 
     public Object[] buildMethodToolsArray() {

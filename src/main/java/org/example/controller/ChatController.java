@@ -35,7 +35,6 @@ import reactor.core.publisher.Flux;
 
 import java.io.IOException;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -70,13 +69,13 @@ public class ChatController {
             }
 
             ChatSession session = chatHistoryService.getOrCreateSession(currentUser.id(), request.getId(), request.getQuestion());
-            List<Map<String, String>> history = chatHistoryService.loadPromptHistory(session.getId());
+            ChatHistoryService.PromptContext promptContext = chatHistoryService.loadPromptContext(session.getId());
 
             DashScopeApi dashScopeApi = chatService.createDashScopeApi();
             DashScopeChatModel chatModel = chatService.createStandardChatModel(dashScopeApi);
             chatService.logAvailableTools();
 
-            String systemPrompt = chatService.buildSystemPrompt(history);
+            String systemPrompt = chatService.buildSystemPrompt(promptContext);
             ReactAgent agent = chatService.createReactAgent(chatModel, systemPrompt);
             String fullAnswer = chatService.executeChat(agent, request.getQuestion());
 
@@ -103,12 +102,12 @@ public class ChatController {
                         .name("message")
                         .data(SseMessage.session(session.getId()), MediaType.APPLICATION_JSON));
 
-                List<Map<String, String>> history = chatHistoryService.loadPromptHistory(session.getId());
+                ChatHistoryService.PromptContext promptContext = chatHistoryService.loadPromptContext(session.getId());
                 DashScopeApi dashScopeApi = chatService.createDashScopeApi();
                 DashScopeChatModel chatModel = chatService.createStandardChatModel(dashScopeApi);
                 chatService.logAvailableTools();
 
-                String systemPrompt = chatService.buildSystemPrompt(history);
+                String systemPrompt = chatService.buildSystemPrompt(promptContext);
                 ReactAgent agent = chatService.createReactAgent(chatModel, systemPrompt);
                 StringBuilder fullAnswerBuilder = new StringBuilder();
                 Flux<NodeOutput> stream = agent.stream(request.getQuestion());

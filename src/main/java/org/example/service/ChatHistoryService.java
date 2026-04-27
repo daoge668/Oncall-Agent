@@ -7,11 +7,11 @@ import org.example.repository.ChatMessageRepository;
 import org.example.repository.ChatSessionRepository;
 import org.example.repository.UserRepository;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.ZoneId;
-import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -19,18 +19,31 @@ import java.util.UUID;
 
 @Service
 public class ChatHistoryService {
-    private static final int MAX_WINDOW_SIZE = 6;
-
     private final UserRepository userRepository;
     private final ChatSessionRepository sessionRepository;
     private final ChatMessageRepository messageRepository;
+    private final ChatService chatService;
+
+    @Value("${chat.context.recent-pairs:20}")
+    private int recentPairs;
+
+    @Value("${chat.context.compress-after-pairs:10}")
+    private int compressAfterPairs;
+
+    @Value("${chat.context.summary-max-token:1200}")
+    private int summaryMaxToken;
+
+    @Value("${chat.context.summary-enabled:true}")
+    private boolean summaryEnabled;
 
     public ChatHistoryService(UserRepository userRepository,
                               ChatSessionRepository sessionRepository,
-                              ChatMessageRepository messageRepository) {
+                              ChatMessageRepository messageRepository,
+                              ChatService chatService) {
         this.userRepository = userRepository;
         this.sessionRepository = sessionRepository;
         this.messageRepository = messageRepository;
+        this.chatService = chatService;
     }
 
     @Transactional
@@ -43,14 +56,20 @@ public class ChatHistoryService {
     }
 
     @Transactional(readOnly = true)
-    public List<Map<String, String>> loadPromptHistory(String sessionId) {
-        List<ChatMessage> recent = messageRepository.findBySessionIdOrderBySequenceNoDesc(
-                sessionId,
-                PageRequest.of(0, MAX_WINDOW_SIZE * 2));
-        return recent.stream()
+    public PromptContext loadPromptContext(String sessionId) {
+        ChatSession session = sessionRepository.findById(sessionId)
+                .orElseThrow(() -> new IllegalArgumentException("会话不存在"));
+        long summaryUpto = summaryEnabled && session.getSummaryUptoSequenceNo() != null
+                ? session.getSummaryUptoSequenceNo()
+                : 0L;
+        List<ChatMessage> recent = summaryEnabled
+                ? messageRepository.findRecentUncompressedMessages(sessionId, summaryUpto, PageRequest.of(0, recentPairs * 2))
+                : messageRepository.findBySessionIdOrderBySequenceNoDesc(sessionId, PageRequest.of(0, recentPairs * 2));
+        List<Map<String, String>> recentMessages = recent.stream()
                 .sorted(Comparator.comparing(ChatMessage::getSequenceNo))
                 .map(message -> Map.of("role", message.getRole(), "content", message.getContent()))
                 .toList();
+        return new PromptContext(summaryEnabled ? session.getSummary() : null, recentMessages);
     }
 
     @Transactional
@@ -60,12 +79,15 @@ public class ChatHistoryService {
         messageRepository.save(newMessage(session, "assistant", answer == null ? "" : answer, next + 1));
         session.setTitle(buildTitle(question));
         sessionRepository.save(session);
+        compressSessionContextIfNeeded(session.getId());
     }
 
     @Transactional
     public void clearSession(Long userId, String sessionId) {
         ChatSession session = requireSession(userId, sessionId);
         messageRepository.deleteBySessionId(session.getId());
+        session.setSummary(null);
+        session.setSummaryUptoSequenceNo(0L);
         sessionRepository.save(session);
     }
 
@@ -118,7 +140,53 @@ public class ChatHistoryService {
         session.setId(sessionId);
         session.setUser(user);
         session.setTitle(buildTitle(firstQuestion));
+        session.setSummaryUptoSequenceNo(0L);
         return sessionRepository.save(session);
+    }
+
+    private void compressSessionContextIfNeeded(String sessionId) {
+        if (!summaryEnabled) {
+            return;
+        }
+
+        try {
+            ChatSession session = sessionRepository.findById(sessionId)
+                    .orElseThrow(() -> new IllegalArgumentException("会话不存在"));
+            long maxSequenceNo = messageRepository.findMaxSequenceNo(sessionId);
+            long summaryUpto = session.getSummaryUptoSequenceNo() == null ? 0 : session.getSummaryUptoSequenceNo();
+            long uncompressedMessageCount = maxSequenceNo - summaryUpto;
+            long contextWindowMessages = (long) recentPairs * 2;
+            long compressionBatchMessages = (long) compressAfterPairs * 2;
+
+            if (uncompressedMessageCount < contextWindowMessages || compressionBatchMessages <= 0) {
+                return;
+            }
+
+            long compressToSequenceNo = Math.min(summaryUpto + compressionBatchMessages, maxSequenceNo);
+            List<ChatMessage> candidates = messageRepository.findCompressibleMessages(
+                    sessionId,
+                    summaryUpto,
+                    compressToSequenceNo);
+            if (candidates.size() < compressionBatchMessages) {
+                return;
+            }
+
+            List<Map<String, String>> messagesToSummarize = candidates.stream()
+                    .map(message -> Map.of("role", message.getRole(), "content", message.getContent()))
+                    .toList();
+            String newSummary = chatService.summarizeContext(session.getSummary(), messagesToSummarize, summaryMaxToken);
+            if (newSummary == null || newSummary.isBlank()) {
+                return;
+            }
+
+            long lastCompressedSequence = candidates.get(candidates.size() - 1).getSequenceNo();
+            session.setSummary(newSummary.trim());
+            session.setSummaryUptoSequenceNo(lastCompressedSequence);
+            sessionRepository.save(session);
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(ChatHistoryService.class)
+                    .warn("Failed to compress chat context for session {}", sessionId, e);
+        }
     }
 
     private ChatSession requireSession(Long userId, String sessionId) {
@@ -150,5 +218,8 @@ public class ChatHistoryService {
     }
 
     public record MessageResponse(Long id, String role, String content, String createdAt, Long sequenceNo) {
+    }
+
+    public record PromptContext(String summary, List<Map<String, String>> recentMessages) {
     }
 }
