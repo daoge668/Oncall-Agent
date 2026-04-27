@@ -20,6 +20,26 @@ milvus:
   timeout: 10000
 
 spring:
+  datasource:
+    url: jdbc:mysql://${MYSQL_HOST:localhost}:${MYSQL_PORT:3306}/${MYSQL_DB:super_biz_agent}?useUnicode=true&characterEncoding=utf8&serverTimezone=Asia/Shanghai&useSSL=false&allowPublicKeyRetrieval=true
+    username: ${MYSQL_USER:root}
+    password: ${MYSQL_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+  jpa:
+    hibernate:
+      ddl-auto: none
+    open-in-view: false
+    properties:
+      hibernate:
+        dialect: org.hibernate.dialect.MySQLDialect
+        jdbc:
+          time_zone: Asia/Shanghai
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: 5s
   ai:
     dashscope:
       api-key: sk-aa07fbb8ebcf424b881d7c60e65dd0af
@@ -68,3 +88,7 @@ prometheus:
 
 cls:
   mock-enabled: true
+
+jwt:
+  secret: ${JWT_SECRET:change-this-secret-to-at-least-32-bytes-long}
+  expire-minutes: ${JWT_EXPIRE_MINUTES:120}

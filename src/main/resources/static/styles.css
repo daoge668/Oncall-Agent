@@ -1163,3 +1163,118 @@ body {
         right: 0;
     }
 }
+
+.user-bar {
+    padding: 12px 16px;
+    border-top: 1px solid #dadce0;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 13px;
+    color: #3c4043;
+}
+
+.logout-btn {
+    border: 1px solid #dadce0;
+    background: #ffffff;
+    border-radius: 16px;
+    padding: 6px 10px;
+    cursor: pointer;
+    color: #3c4043;
+}
+
+.logout-btn:hover {
+    background: #f1f3f4;
+}
+
+.auth-overlay {
+    display: none;
+    position: fixed;
+    inset: 0;
+    z-index: 20000;
+    background: rgba(248, 250, 253, 0.96);
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+}
+
+.auth-overlay.visible {
+    display: flex;
+}
+
+.auth-panel {
+    width: min(380px, 100%);
+    background: #ffffff;
+    border: 1px solid #dadce0;
+    border-radius: 8px;
+    padding: 28px;
+    box-shadow: 0 12px 36px rgba(60, 64, 67, 0.2);
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+}
+
+.auth-panel h1 {
+    font-size: 24px;
+    font-weight: 600;
+    color: #202124;
+    margin-bottom: 4px;
+}
+
+.auth-tabs {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    border: 1px solid #dadce0;
+    border-radius: 8px;
+    overflow: hidden;
+}
+
+.auth-tab {
+    border: none;
+    background: #ffffff;
+    padding: 10px;
+    cursor: pointer;
+    color: #5f6368;
+}
+
+.auth-tab.active {
+    background: #e8f0fe;
+    color: #1a73e8;
+    font-weight: 600;
+}
+
+.auth-panel input {
+    border: 1px solid #dadce0;
+    border-radius: 8px;
+    padding: 12px;
+    font-size: 14px;
+    outline: none;
+}
+
+.auth-panel input:focus {
+    border-color: #1a73e8;
+    box-shadow: 0 0 0 3px rgba(26, 115, 232, 0.1);
+}
+
+.auth-submit {
+    border: none;
+    background: #1a73e8;
+    color: #ffffff;
+    border-radius: 8px;
+    padding: 12px;
+    cursor: pointer;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+.auth-submit:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+}
+
+.auth-error {
+    min-height: 18px;
+    color: #d93025;
+    font-size: 13px;
+}
