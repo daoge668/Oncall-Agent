@@ -80,6 +80,16 @@ rag:
   top-k: 3
   model: qwen3-max
   log-final-prompt: true
+  rerank:
+    provider: none
+    candidate-top-k: 50
+    fail-open: true
+    local:
+      model-dir: ""
+      max-length: 512
+    dashscope:
+      model: qwen3-rerank
+      instruct: Given a web search query, retrieve relevant passages that answer the query.
 
 prometheus:
   base-url: http://localhost:9090
@@ -87,9 +97,9 @@ prometheus:
 
 chat:
   context:
-    recent-pairs: 20
-    compress-after-pairs: 10
-    summary-max-token: 1200
+    recent-pairs: 5
+    compress-after-pairs: 1
+    summary-max-token: 12000
     summary-enabled: true
 
 jwt:
