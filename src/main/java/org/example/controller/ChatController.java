@@ -3,11 +3,6 @@ package org.example.controller;
 import com.alibaba.cloud.ai.dashscope.api.DashScopeApi;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatModel;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatOptions;
-import com.alibaba.cloud.ai.graph.NodeOutput;
-import com.alibaba.cloud.ai.graph.OverAllState;
-import com.alibaba.cloud.ai.graph.agent.ReactAgent;
-import com.alibaba.cloud.ai.graph.streaming.OutputType;
-import com.alibaba.cloud.ai.graph.streaming.StreamingOutput;
 import lombok.Getter;
 import lombok.Setter;
 import org.example.common.ApiResponse;
@@ -18,8 +13,6 @@ import org.example.service.ChatHistoryService;
 import org.example.service.ChatService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.tool.ToolCallback;
-import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.annotation.AuthenticationPrincipal;
@@ -31,13 +24,10 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
-import reactor.core.publisher.Flux;
 
 import java.io.IOException;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
-import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -49,17 +39,14 @@ public class ChatController {
     private final AiOpsService aiOpsService;
     private final ChatService chatService;
     private final ChatHistoryService chatHistoryService;
-    private final ToolCallbackProvider tools;
     private final ExecutorService executor = Executors.newCachedThreadPool();
 
     public ChatController(AiOpsService aiOpsService,
                           ChatService chatService,
-                          ChatHistoryService chatHistoryService,
-                          ToolCallbackProvider tools) {
+                          ChatHistoryService chatHistoryService) {
         this.aiOpsService = aiOpsService;
         this.chatService = chatService;
         this.chatHistoryService = chatHistoryService;
-        this.tools = tools;
     }
 
     @PostMapping("/chat")
@@ -72,14 +59,12 @@ public class ChatController {
 
             ChatSession session = chatHistoryService.getOrCreateSession(currentUser.id(), request.getId(), request.getQuestion());
             ChatHistoryService.PromptContext promptContext = chatHistoryService.loadPromptContext(session.getId());
-
             DashScopeApi dashScopeApi = chatService.createDashScopeApi();
             DashScopeChatModel chatModel = chatService.createStandardChatModel(dashScopeApi);
             chatService.logAvailableTools();
 
             String systemPrompt = chatService.buildSystemPrompt(promptContext);
-            ReactAgent agent = chatService.createReactAgent(chatModel, systemPrompt);
-            String fullAnswer = chatService.executeChat(agent, request.getQuestion());
+            String fullAnswer = chatService.executeChat(chatModel, systemPrompt, request.getQuestion());
 
             chatHistoryService.appendExchange(session, request.getQuestion(), fullAnswer);
             return ResponseEntity.ok(ApiResponse.success(ChatResponse.success(session.getId(), fullAnswer)));
@@ -110,43 +95,31 @@ public class ChatController {
                 chatService.logAvailableTools();
 
                 String systemPrompt = chatService.buildSystemPrompt(promptContext);
-                ReactAgent agent = chatService.createReactAgent(chatModel, systemPrompt);
                 StringBuilder fullAnswerBuilder = new StringBuilder();
-                Set<String> announcedTools = new HashSet<>();
-                Flux<NodeOutput> stream = agent.stream(request.getQuestion());
-
-                stream.subscribe(
-                        output -> handleStreamOutput(emitter, output, fullAnswerBuilder, announcedTools),
-                        error -> {
-                            logger.error("ReactAgent 流式对话失败", error);
-                            try {
-                                emitter.send(SseEmitter.event()
-                                        .name("message")
-                                        .data(SseMessage.error(error.getMessage()), MediaType.APPLICATION_JSON));
-                            } catch (IOException ex) {
-                                logger.error("发送错误消息失败", ex);
-                            }
-                            emitter.completeWithError(error);
+                String fullAnswer = chatService.streamChat(
+                        chatModel,
+                        systemPrompt,
+                        request.getQuestion(),
+                        chunk -> {
+                            fullAnswerBuilder.append(chunk);
+                            sendContent(emitter, chunk);
                         },
-                        () -> {
-                            try {
-                                String fullAnswer = fullAnswerBuilder.toString();
-                                chatHistoryService.appendExchange(
-                                        session,
-                                        request.getQuestion(),
-                                        fullAnswer,
-                                        status -> sendStatus(emitter, status));
-                                emitter.send(SseEmitter.event()
-                                        .name("message")
-                                        .data(SseMessage.done(session.getId()), MediaType.APPLICATION_JSON));
-                                emitter.complete();
-                            } catch (Exception e) {
-                                logger.error("保存流式对话失败", e);
-                                emitter.completeWithError(e);
-                            }
-                        });
+                        status -> sendStatus(emitter, status));
+                if (fullAnswerBuilder.isEmpty() && fullAnswer != null) {
+                    fullAnswerBuilder.append(fullAnswer);
+                }
+
+                chatHistoryService.appendExchange(
+                        session,
+                        request.getQuestion(),
+                        fullAnswerBuilder.toString(),
+                        status -> sendStatus(emitter, status));
+                emitter.send(SseEmitter.event()
+                        .name("message")
+                        .data(SseMessage.done(session.getId()), MediaType.APPLICATION_JSON));
+                emitter.complete();
             } catch (Exception e) {
-                logger.error("ReactAgent 对话初始化失败", e);
+                logger.error("LangGraph 流式对话失败", e);
                 try {
                     emitter.send(SseEmitter.event()
                             .name("message")
@@ -231,9 +204,8 @@ public class ChatController {
                                 .build())
                         .build();
 
-                ToolCallback[] toolCallbacks = tools.getToolCallbacks();
                 emitter.send(SseEmitter.event().name("message").data(SseMessage.content("正在读取告警并拆解任务...\n")));
-                Optional<OverAllState> stateOptional = aiOpsService.executeAiOpsAnalysis(chatModel, toolCallbacks);
+                Optional<AiOpsService.AiOpsState> stateOptional = aiOpsService.executeAiOpsAnalysis(chatModel);
                 if (stateOptional.isEmpty()) {
                     emitter.send(SseEmitter.event().name("message")
                             .data(SseMessage.error("多 Agent 编排未获取到有效结果"), MediaType.APPLICATION_JSON));
@@ -277,43 +249,14 @@ public class ChatController {
         return emitter;
     }
 
-    private void handleStreamOutput(SseEmitter emitter,
-                                    NodeOutput output,
-                                    StringBuilder fullAnswerBuilder,
-                                    Set<String> announcedTools) {
+    private void sendContent(SseEmitter emitter, String chunk) {
         try {
-            if (output instanceof StreamingOutput streamingOutput) {
-                OutputType type = streamingOutput.getOutputType();
-                if (type == OutputType.AGENT_MODEL_STREAMING) {
-                    String chunk = streamingOutput.message().getText();
-                    if (chunk != null && !chunk.isEmpty()) {
-                        fullAnswerBuilder.append(chunk);
-                        emitter.send(SseEmitter.event()
-                                .name("message")
-                                .data(SseMessage.content(chunk), MediaType.APPLICATION_JSON));
-                    }
-                } else if (type == OutputType.AGENT_TOOL_STREAMING) {
-                    String toolName = readableNodeName(output);
-                    if (announcedTools.add(toolName)) {
-                        sendStatus(emitter, "正在调用工具: " + toolName);
-                    }
-                } else if (type == OutputType.AGENT_TOOL_FINISHED) {
-                    String toolName = readableNodeName(output);
-                    logger.info("工具调用完成: {}", output.node());
-                    sendStatus(emitter, "工具调用完成: " + toolName);
-                }
-            }
+            emitter.send(SseEmitter.event()
+                    .name("message")
+                    .data(SseMessage.content(chunk), MediaType.APPLICATION_JSON));
         } catch (IOException e) {
             throw new RuntimeException(e);
         }
-    }
-
-    private String readableNodeName(NodeOutput output) {
-        String node = String.valueOf(output.node());
-        if (node == null || node.isBlank() || "null".equals(node)) {
-            return "外部工具";
-        }
-        return node.length() > 80 ? node.substring(0, 80) + "..." : node;
     }
 
     private void sendStatus(SseEmitter emitter, String status) {

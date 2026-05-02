@@ -54,7 +54,7 @@ spring:
           max-interval: 10000
     mcp:
       client:
-        enabled: false
+        enabled: ${SUPERBIZ_MCP_ENABLED:false}
         name: tencent-mcp-server
         version: 1.0.0
         request-timeout: 60s
@@ -62,8 +62,8 @@ spring:
         sse:
           connections:
             tencent-cls:
-              url: https://mcp-api.tencent-cloud.com
-              sse-endpoint: /sse/2c895b6860a76204
+              url: ${TENCENT_CLS_MCP_URL:https://mcp-api.tencent-cloud.com}
+              sse-endpoint: ${TENCENT_CLS_MCP_SSE_ENDPOINT:/sse/your-endpoint}
 
 dashscope:
   api:
@@ -81,11 +81,11 @@ rag:
   model: qwen3-max
   log-final-prompt: true
   rerank:
-    provider: none
+    provider: local-onnx
     candidate-top-k: 50
     fail-open: true
     local:
-      model-dir: ""
+      model-dir: models/rerank/ms-marco-MiniLM-L-6-v2
       max-length: 512
     dashscope:
       model: qwen3-rerank

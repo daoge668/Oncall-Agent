@@ -1,0 +1,70 @@
+groups:
+  - name: bitstorm-svr-msgcenter
+    rules:
+      - alert: MsgCenterServiceUnavailable
+        expr: up{job="bitstorm-svr-msgcenter"} == 0
+        for: 2m
+        labels:
+          severity: critical
+          app: bitstorm-svr-msgcenter
+          env: local
+          team: platform
+        annotations:
+          summary: "bitstorm-svr-msgcenter is unavailable"
+          description: "Prometheus cannot scrape msgcenter actuator metrics for 2 minutes."
+
+      - alert: MsgCenterHighHttp5xxRate
+        expr: |
+          sum(rate(http_server_requests_seconds_count{job="bitstorm-svr-msgcenter",status=~"5.."}[5m]))
+          /
+          clamp_min(sum(rate(http_server_requests_seconds_count{job="bitstorm-svr-msgcenter"}[5m])), 1)
+          > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          app: bitstorm-svr-msgcenter
+          env: local
+          team: platform
+        annotations:
+          summary: "msgcenter HTTP 5xx rate is high"
+          description: "More than 5% of msgcenter HTTP requests returned 5xx in the last 5 minutes."
+
+      - alert: MsgCenterRateLimitSpike
+        expr: sum(rate(msgcenter_send_requests_total{job="bitstorm-svr-msgcenter",outcome="rate_limited"}[5m])) > 1
+        for: 5m
+        labels:
+          severity: warning
+          app: bitstorm-svr-msgcenter
+          env: local
+          team: platform
+        annotations:
+          summary: "msgcenter rate limiting increased"
+          description: "msgcenter is rejecting more than 1 request per second because of rate limits."
+
+      - alert: MsgCenterDeliveryFailureRateHigh
+        expr: |
+          sum(rate(msgcenter_delivery_total{job="bitstorm-svr-msgcenter",outcome="failed"}[5m]))
+          /
+          clamp_min(sum(rate(msgcenter_delivery_total{job="bitstorm-svr-msgcenter"}[5m])), 1)
+          > 0.1
+        for: 5m
+        labels:
+          severity: critical
+          app: bitstorm-svr-msgcenter
+          env: local
+          team: platform
+        annotations:
+          summary: "msgcenter delivery failure rate is high"
+          description: "More than 10% of msgcenter delivery attempts failed in the last 5 minutes."
+
+      - alert: MsgCenterRetrySpike
+        expr: sum(rate(msgcenter_retries_total{job="bitstorm-svr-msgcenter"}[5m])) > 0.2
+        for: 5m
+        labels:
+          severity: warning
+          app: bitstorm-svr-msgcenter
+          env: local
+          team: platform
+        annotations:
+          summary: "msgcenter retry rate increased"
+          description: "msgcenter is retrying more than 0.2 messages per second in the last 5 minutes."

@@ -3,42 +3,30 @@ package org.example.service;
 import com.alibaba.cloud.ai.dashscope.api.DashScopeApi;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatModel;
 import com.alibaba.cloud.ai.dashscope.chat.DashScopeChatOptions;
-import com.alibaba.cloud.ai.graph.agent.ReactAgent;
-import com.alibaba.cloud.ai.graph.exception.GraphRunnerException;
-import org.example.agent.tool.DateTimeTools;
-import org.example.agent.tool.InternalDocsTools;
-import org.example.agent.tool.QueryMetricsTools;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.ai.chat.messages.AssistantMessage;
 import org.springframework.ai.tool.ToolCallback;
-import org.springframework.ai.tool.ToolCallbackProvider;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.util.List;
 import java.util.Map;
+import java.util.function.Consumer;
 
 @Service
 public class ChatService {
     private static final Logger logger = LoggerFactory.getLogger(ChatService.class);
 
-    private final InternalDocsTools internalDocsTools;
-    private final DateTimeTools dateTimeTools;
-    private final QueryMetricsTools queryMetricsTools;
-    private final ToolCallbackProvider tools;
+    private final AgentToolRegistry agentToolRegistry;
+    private final LangGraphAgentService langGraphAgentService;
 
     @Value("${spring.ai.dashscope.api-key}")
     private String dashScopeApiKey;
 
-    public ChatService(InternalDocsTools internalDocsTools,
-                       DateTimeTools dateTimeTools,
-                       QueryMetricsTools queryMetricsTools,
-                       ToolCallbackProvider tools) {
-        this.internalDocsTools = internalDocsTools;
-        this.dateTimeTools = dateTimeTools;
-        this.queryMetricsTools = queryMetricsTools;
-        this.tools = tools;
+    public ChatService(AgentToolRegistry agentToolRegistry,
+                       LangGraphAgentService langGraphAgentService) {
+        this.agentToolRegistry = agentToolRegistry;
+        this.langGraphAgentService = langGraphAgentService;
     }
 
     public DashScopeApi createDashScopeApi() {
@@ -97,19 +85,15 @@ public class ChatService {
         return prompt.toString();
     }
 
-    public String summarizeContext(String previousSummary, List<Map<String, String>> messages, int maxToken) throws GraphRunnerException {
+    public String summarizeContext(String previousSummary, List<Map<String, String>> messages, int maxToken) throws Exception {
         DashScopeApi dashScopeApi = createDashScopeApi();
         DashScopeChatModel summaryModel = createChatModel(dashScopeApi, 0.2, maxToken, 0.8);
-        ReactAgent summaryAgent = ReactAgent.builder()
-                .name("context_summary_agent")
-                .model(summaryModel)
-                .systemPrompt(buildSummarySystemPrompt())
-                .methodTools(new Object[]{})
-                .tools(new ToolCallback[]{})
-                .build();
-
-        AssistantMessage response = summaryAgent.call(buildSummaryUserPrompt(previousSummary, messages));
-        return response.getText();
+        return langGraphAgentService.run(
+                        summaryModel,
+                        buildSummarySystemPrompt(),
+                        buildSummaryUserPrompt(previousSummary, messages),
+                        List.of())
+                .answer();
     }
 
     private String buildSummarySystemPrompt() {
@@ -133,37 +117,39 @@ public class ChatService {
         return builder.toString();
     }
 
-    public Object[] buildMethodToolsArray() {
-        return new Object[]{dateTimeTools, internalDocsTools, queryMetricsTools};
-    }
-
     public ToolCallback[] getToolCallbacks() {
-        return tools.getToolCallbacks();
+        return agentToolRegistry.allToolCallbacks();
     }
 
     public void logAvailableTools() {
-        ToolCallback[] toolCallbacks = tools.getToolCallbacks();
-        logger.info("Available MCP tools:");
+        ToolCallback[] toolCallbacks = getToolCallbacks();
+        logger.info("Available agent tools:");
         for (ToolCallback toolCallback : toolCallbacks) {
             logger.info(">>> {}", toolCallback.getToolDefinition().name());
         }
     }
 
-    public ReactAgent createReactAgent(DashScopeChatModel chatModel, String systemPrompt) {
-        return ReactAgent.builder()
-                .name("intelligent_assistant")
-                .model(chatModel)
-                .systemPrompt(systemPrompt)
-                .methodTools(buildMethodToolsArray())
-                .tools(getToolCallbacks())
-                .build();
+    public String executeChat(DashScopeChatModel chatModel, String systemPrompt, String question) throws Exception {
+        logger.info("Executing LangGraph chat graph");
+        String answer = langGraphAgentService
+                .run(chatModel, systemPrompt, question, agentToolRegistry.allTools())
+                .answer();
+        logger.info("LangGraph chat completed, answer length: {}", answer.length());
+        return answer;
     }
 
-    public String executeChat(ReactAgent agent, String question) throws GraphRunnerException {
-        logger.info("Executing ReactAgent.call()");
-        AssistantMessage response = agent.call(question);
-        String answer = response.getText();
-        logger.info("ReactAgent chat completed, answer length: {}", answer.length());
-        return answer;
+    public String streamChat(DashScopeChatModel chatModel,
+                             String systemPrompt,
+                             String question,
+                             Consumer<String> contentConsumer,
+                             Consumer<String> statusConsumer) throws Exception {
+        logger.info("Executing LangGraph streaming chat graph");
+        return langGraphAgentService.stream(
+                chatModel,
+                systemPrompt,
+                question,
+                agentToolRegistry.allTools(),
+                contentConsumer,
+                statusConsumer);
     }
 }

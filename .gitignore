@@ -43,9 +43,30 @@ build/
 *.log
 app.log
 logs/
+*.pid
+*.hprof
+hs_err_pid*
 
 ### Upload Files ###
 uploads/
+
+### Local Runtime / Private Config ###
+.env
+.env.*
+!.env.example
+application-local.yml
+application-local.yaml
+application-private.yml
+application-private.yaml
+*.local.yml
+*.local.yaml
+*.private.yml
+*.private.yaml
+SecretKey*.csv
+*SecretKey*.csv
+
+### Local Model Artifacts ###
+models/
 
 ### Temp Scripts ###
 *.sh
@@ -54,3 +75,4 @@ uploads/
 ### docker
 /volumes
 /server.pid
+docker-compose.override.yml

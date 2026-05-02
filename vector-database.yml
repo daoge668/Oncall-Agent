@@ -101,6 +101,22 @@ services:
       timeout: 5s
       retries: 10
 
+  prometheus:
+    container_name: super-biz-agent-prometheus
+    image: prom/prometheus:v2.54.1
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/msgcenter-alert-rules.yml:/etc/prometheus/rules/msgcenter-alert-rules.yml:ro
+      - ${DOCKER_VOLUME_DIRECTORY:-.}/volumes/prometheus:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
 networks:
   default:
     name: milvus
