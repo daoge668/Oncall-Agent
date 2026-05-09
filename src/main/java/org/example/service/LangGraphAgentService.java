@@ -187,7 +187,7 @@ public class LangGraphAgentService {
                 Map.of(NODE_TOOLS, NODE_TOOLS, GraphDefinition.END, GraphDefinition.END));
         graph.addEdge(NODE_TOOLS, NODE_MODEL);
         CompiledGraph<AgentState> compiled = graph.compile();
-        compiled.setMaxIterations(20);
+        compiled.setMaxIterations(100);
         return compiled;
     }
 
