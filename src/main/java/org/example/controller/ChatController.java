@@ -11,6 +11,7 @@ import org.example.security.CurrentUser;
 import org.example.service.AiOpsService;
 import org.example.service.ChatHistoryService;
 import org.example.service.ChatService;
+import org.example.service.LangGraphAgentService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
@@ -26,6 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.ExecutorService;
@@ -64,9 +66,10 @@ public class ChatController {
             chatService.logAvailableTools();
 
             String systemPrompt = chatService.buildSystemPrompt(promptContext);
-            String fullAnswer = chatService.executeChat(chatModel, systemPrompt, request.getQuestion());
+            LangGraphAgentService.AgentRunResult result = chatService.executeChat(chatModel, systemPrompt, request.getQuestion());
+            String fullAnswer = result.answer();
 
-            chatHistoryService.appendExchange(session, request.getQuestion(), fullAnswer);
+            chatHistoryService.appendExchange(session, request.getQuestion(), fullAnswer, result.toolTraceMessages(), null);
             return ResponseEntity.ok(ApiResponse.success(ChatResponse.success(session.getId(), fullAnswer)));
         } catch (Exception e) {
             logger.error("对话失败", e);
@@ -96,6 +99,7 @@ public class ChatController {
 
                 String systemPrompt = chatService.buildSystemPrompt(promptContext);
                 StringBuilder fullAnswerBuilder = new StringBuilder();
+                List<LangGraphAgentService.ToolTraceMessage> toolTraceMessages = new ArrayList<>();
                 String fullAnswer = chatService.streamChat(
                         chatModel,
                         systemPrompt,
@@ -104,7 +108,8 @@ public class ChatController {
                             fullAnswerBuilder.append(chunk);
                             sendContent(emitter, chunk);
                         },
-                        status -> sendStatus(emitter, status));
+                        status -> sendStatus(emitter, status),
+                        toolTraceMessages::add);
                 if (fullAnswerBuilder.isEmpty() && fullAnswer != null) {
                     fullAnswerBuilder.append(fullAnswer);
                 }
@@ -113,6 +118,7 @@ public class ChatController {
                         session,
                         request.getQuestion(),
                         fullAnswerBuilder.toString(),
+                        toolTraceMessages,
                         status -> sendStatus(emitter, status));
                 emitter.send(SseEmitter.event()
                         .name("message")

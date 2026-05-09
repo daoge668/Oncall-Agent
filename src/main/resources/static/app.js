@@ -297,7 +297,7 @@ class SuperBizAgentApp {
         this.currentChatHistory = [];
         this.chatMessages.innerHTML = '';
         (result.data || []).forEach(message => {
-            const type = message.role === 'assistant' ? 'assistant' : 'user';
+            const type = message.role === 'user' ? 'user' : 'assistant';
             this.addMessage(type, message.content, false, false);
         });
         this.checkAndSetCentered();

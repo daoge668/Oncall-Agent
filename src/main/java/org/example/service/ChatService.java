@@ -76,6 +76,10 @@ public class ChatService {
                     prompt.append("用户: ").append(content).append("\n");
                 } else if ("assistant".equals(role)) {
                     prompt.append("助手: ").append(content).append("\n");
+                } else if (LangGraphAgentService.TRACE_ROLE_TOOL_CALL.equals(role)) {
+                    prompt.append("工具调用: ").append(content).append("\n");
+                } else if (LangGraphAgentService.TRACE_ROLE_TOOL_RESULT.equals(role)) {
+                    prompt.append("工具返回: ").append(content).append("\n");
                 }
             }
             prompt.append("--- 对话历史结束 ---\n\n");
@@ -102,7 +106,8 @@ public class ChatService {
                 必须保留：用户目标和偏好、已确认事实、账号/系统/服务名等关键上下文、已执行排查步骤和结论、未解决问题和待办、工具调用得到的重要结果。
                 必须剔除：寒暄、重复解释、临时措辞、与后续决策无关的长篇原文。
                 输出要求：只输出摘要正文；使用中文；结构清晰；不要编造未出现的信息；如果新增对话没有有效长期信息，保留旧摘要即可。
-                """;
+                """
+                + "\n工具轨迹压缩要求：tool_call/tool_result 只保留由工具结果支持的结论、关键工具名、关键查询目标和失败原因；不要保留完整 JSON、长日志或大段原文。\n";
     }
 
     private String buildSummaryUserPrompt(String previousSummary, List<Map<String, String>> messages) {
@@ -111,10 +116,20 @@ public class ChatService {
         builder.append(previousSummary == null || previousSummary.isBlank() ? "（无）" : previousSummary).append("\n\n");
         builder.append("本次需要压缩进摘要的对话：\n");
         for (Map<String, String> message : messages) {
-            builder.append(message.get("role")).append(": ").append(message.get("content")).append("\n");
+            builder.append(summaryRoleLabel(message.get("role"))).append(": ").append(message.get("content")).append("\n");
         }
         builder.append("\n请输出合并后的新摘要。");
         return builder.toString();
+    }
+
+    private String summaryRoleLabel(String role) {
+        if (LangGraphAgentService.TRACE_ROLE_TOOL_CALL.equals(role)) {
+            return "tool_call";
+        }
+        if (LangGraphAgentService.TRACE_ROLE_TOOL_RESULT.equals(role)) {
+            return "tool_result";
+        }
+        return role;
     }
 
     public ToolCallback[] getToolCallbacks() {
@@ -129,13 +144,14 @@ public class ChatService {
         }
     }
 
-    public String executeChat(DashScopeChatModel chatModel, String systemPrompt, String question) throws Exception {
+    public LangGraphAgentService.AgentRunResult executeChat(DashScopeChatModel chatModel,
+                                                            String systemPrompt,
+                                                            String question) throws Exception {
         logger.info("Executing LangGraph chat graph");
-        String answer = langGraphAgentService
-                .run(chatModel, systemPrompt, question, agentToolRegistry.allTools())
-                .answer();
-        logger.info("LangGraph chat completed, answer length: {}", answer.length());
-        return answer;
+        LangGraphAgentService.AgentRunResult result = langGraphAgentService
+                .run(chatModel, systemPrompt, question, agentToolRegistry.allTools());
+        logger.info("LangGraph chat completed, answer length: {}", result.answer().length());
+        return result;
     }
 
     public String streamChat(DashScopeChatModel chatModel,
@@ -143,6 +159,16 @@ public class ChatService {
                              String question,
                              Consumer<String> contentConsumer,
                              Consumer<String> statusConsumer) throws Exception {
+        return streamChat(chatModel, systemPrompt, question, contentConsumer, statusConsumer, trace -> {
+        });
+    }
+
+    public String streamChat(DashScopeChatModel chatModel,
+                             String systemPrompt,
+                             String question,
+                             Consumer<String> contentConsumer,
+                             Consumer<String> statusConsumer,
+                             Consumer<LangGraphAgentService.ToolTraceMessage> traceConsumer) throws Exception {
         logger.info("Executing LangGraph streaming chat graph");
         return langGraphAgentService.stream(
                 chatModel,
@@ -150,6 +176,7 @@ public class ChatService {
                 question,
                 agentToolRegistry.allTools(),
                 contentConsumer,
-                statusConsumer);
+                statusConsumer,
+                traceConsumer);
     }
 }

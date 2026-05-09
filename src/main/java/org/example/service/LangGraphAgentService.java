@@ -1,5 +1,7 @@
 package org.example.service;
 
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.bsc.langgraph4j.CompiledGraph;
 import org.bsc.langgraph4j.GraphDefinition;
 import org.bsc.langgraph4j.GraphStateException;
@@ -29,11 +31,16 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.concurrent.CompletionException;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
 
 @Service
 public class LangGraphAgentService {
+    public static final String TRACE_ROLE_TOOL_CALL = "tool_call";
+    public static final String TRACE_ROLE_TOOL_RESULT = "tool_result";
+
+    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
     private static final String NODE_MODEL = "call_model";
     private static final String NODE_TOOLS = "tools";
     private static final String STATE_MESSAGES = "messages";
@@ -49,7 +56,8 @@ public class LangGraphAgentService {
         String answer = finalState
                 .flatMap(state -> state.<String>value(STATE_ANSWER))
                 .orElse("");
-        return new AgentRunResult(answer, finalState.orElse(new AgentState(Map.of())));
+        AgentState state = finalState.orElse(new AgentState(Map.of()));
+        return new AgentRunResult(answer, state, extractToolTraceMessages(state));
     }
 
     public String stream(ChatModel chatModel,
@@ -58,6 +66,17 @@ public class LangGraphAgentService {
                          List<ToolCallback> tools,
                          Consumer<String> contentConsumer,
                          Consumer<String> statusConsumer) throws Exception {
+        return stream(chatModel, systemPrompt, userPrompt, tools, contentConsumer, statusConsumer, trace -> {
+        });
+    }
+
+    public String stream(ChatModel chatModel,
+                         String systemPrompt,
+                         String userPrompt,
+                         List<ToolCallback> tools,
+                         Consumer<String> contentConsumer,
+                         Consumer<String> statusConsumer,
+                         Consumer<ToolTraceMessage> traceConsumer) throws Exception {
         List<Message> messages = initialMessages(systemPrompt, userPrompt);
         SpringAIToolService toolService = new SpringAIToolService(tools);
         StringBuilder fullAnswer = new StringBuilder();
@@ -70,6 +89,7 @@ public class LangGraphAgentService {
             }
 
             List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
+            toolCalls.forEach(toolCall -> acceptTrace(traceConsumer, toolCallTrace(toolCall)));
             String toolNames = toolCalls.stream()
                     .map(AssistantMessage.ToolCall::name)
                     .distinct()
@@ -78,12 +98,10 @@ public class LangGraphAgentService {
                 statusConsumer.accept("正在调用工具: " + toolNames);
             }
 
-            SpringAIToolService.ExecuteFunctionsResult result = toolService
-                    .executeFunctions(toolCalls, Map.of())
-                    .join();
-            messages.add(ToolResponseMessage.builder()
-                    .responses(result.toolResponses())
-                    .build());
+            ToolResponseMessage toolResponseMessage = executeToolsSafely(toolService, toolCalls, Map.of());
+            messages.add(toolResponseMessage);
+            toolResponseMessage.getResponses()
+                    .forEach(response -> acceptTrace(traceConsumer, toolResultTrace(response)));
             if (!toolNames.isBlank()) {
                 statusConsumer.accept("工具调用完成: " + toolNames);
             }
@@ -195,16 +213,61 @@ public class LangGraphAgentService {
         AssistantMessage assistantMessage = lastAssistantMessage(state)
                 .orElseThrow(() -> new IllegalStateException("No assistant tool call found"));
         List<AssistantMessage.ToolCall> toolCalls = assistantMessage.getToolCalls();
-        SpringAIToolService.ExecuteFunctionsResult result = toolService
-                .executeFunctions(toolCalls, state.data())
-                .join();
-        ToolResponseMessage toolResponseMessage = ToolResponseMessage.builder()
-                .responses(result.toolResponses())
-                .build();
+        ToolResponseMessage toolResponseMessage = executeToolsSafely(toolService, toolCalls, state.data());
         String toolName = toolCalls.isEmpty() ? "" : toolCalls.get(toolCalls.size() - 1).name();
         return Map.of(
                 STATE_MESSAGES, List.of(toolResponseMessage),
                 STATE_LAST_TOOL_NAME, toolName);
+    }
+
+    private ToolResponseMessage executeToolsSafely(SpringAIToolService toolService,
+                                                   List<AssistantMessage.ToolCall> toolCalls,
+                                                   Map<String, Object> toolContext) {
+        try {
+            SpringAIToolService.ExecuteFunctionsResult result = toolService
+                    .executeFunctions(toolCalls, toolContext)
+                    .join();
+            return ToolResponseMessage.builder()
+                    .responses(result.toolResponses())
+                    .build();
+        } catch (CompletionException e) {
+            return toolFailureResponse(toolCalls, unwrap(e));
+        } catch (Exception e) {
+            return toolFailureResponse(toolCalls, e);
+        }
+    }
+
+    private ToolResponseMessage toolFailureResponse(List<AssistantMessage.ToolCall> toolCalls, Throwable error) {
+        List<ToolResponseMessage.ToolResponse> responses = toolCalls.stream()
+                .map(toolCall -> new ToolResponseMessage.ToolResponse(
+                        toolCall.id(),
+                        toolCall.name(),
+                        toolFailurePayload(toolCall, error)))
+                .toList();
+        return ToolResponseMessage.builder()
+                .responses(responses)
+                .build();
+    }
+
+    private String toolFailurePayload(AssistantMessage.ToolCall toolCall, Throwable error) {
+        Map<String, Object> content = new HashMap<>();
+        content.put("type", TRACE_ROLE_TOOL_RESULT);
+        content.put("error", true);
+        content.put("toolName", toolCall.name());
+        content.put("message", errorMessage(error));
+        return toJson(content);
+    }
+
+    private Throwable unwrap(CompletionException e) {
+        return e.getCause() == null ? e : e.getCause();
+    }
+
+    private String errorMessage(Throwable error) {
+        if (error == null) {
+            return "Unknown tool execution error";
+        }
+        String message = error.getMessage();
+        return message == null || message.isBlank() ? error.getClass().getSimpleName() : message;
     }
 
     private Map<String, Object> initialInput(String systemPrompt, String userPrompt) {
@@ -236,6 +299,57 @@ public class LangGraphAgentService {
         return Optional.empty();
     }
 
-    public record AgentRunResult(String answer, AgentState state) {
+    private List<ToolTraceMessage> extractToolTraceMessages(AgentState state) {
+        List<ToolTraceMessage> traces = new ArrayList<>();
+        for (Message message : messages(state)) {
+            if (message instanceof AssistantMessage assistantMessage && assistantMessage.hasToolCalls()) {
+                assistantMessage.getToolCalls().stream()
+                        .map(this::toolCallTrace)
+                        .forEach(traces::add);
+            } else if (message instanceof ToolResponseMessage toolResponseMessage) {
+                toolResponseMessage.getResponses().stream()
+                        .map(this::toolResultTrace)
+                        .forEach(traces::add);
+            }
+        }
+        return traces;
+    }
+
+    private ToolTraceMessage toolCallTrace(AssistantMessage.ToolCall toolCall) {
+        Map<String, Object> content = new HashMap<>();
+        content.put("type", TRACE_ROLE_TOOL_CALL);
+        content.put("id", toolCall.id());
+        content.put("toolName", toolCall.name());
+        content.put("arguments", toolCall.arguments());
+        return new ToolTraceMessage(TRACE_ROLE_TOOL_CALL, toJson(content));
+    }
+
+    private ToolTraceMessage toolResultTrace(ToolResponseMessage.ToolResponse response) {
+        Map<String, Object> content = new HashMap<>();
+        content.put("type", TRACE_ROLE_TOOL_RESULT);
+        content.put("id", response.id());
+        content.put("toolName", response.name());
+        content.put("result", response.responseData());
+        return new ToolTraceMessage(TRACE_ROLE_TOOL_RESULT, toJson(content));
+    }
+
+    private String toJson(Map<String, Object> content) {
+        try {
+            return OBJECT_MAPPER.writeValueAsString(content);
+        } catch (JsonProcessingException e) {
+            return content.toString();
+        }
+    }
+
+    private void acceptTrace(Consumer<ToolTraceMessage> traceConsumer, ToolTraceMessage traceMessage) {
+        if (traceConsumer != null) {
+            traceConsumer.accept(traceMessage);
+        }
+    }
+
+    public record AgentRunResult(String answer, AgentState state, List<ToolTraceMessage> toolTraceMessages) {
+    }
+
+    public record ToolTraceMessage(String role, String content) {
     }
 }

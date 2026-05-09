@@ -1,17 +1,19 @@
 package org.example.service;
 
+import lombok.AllArgsConstructor;
+import lombok.Getter;
 import org.example.entity.ChatMessage;
 import org.example.entity.ChatSession;
 import org.example.entity.User;
 import org.example.repository.ChatMessageRepository;
 import org.example.repository.ChatSessionRepository;
 import org.example.repository.UserRepository;
-import org.springframework.data.domain.PageRequest;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.ZoneId;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
@@ -63,9 +65,10 @@ public class ChatHistoryService {
         long summaryUpto = summaryEnabled && session.getSummaryUptoSequenceNo() != null
                 ? session.getSummaryUptoSequenceNo()
                 : 0L;
+        int recentMessageLimit = summaryEnabled ? Math.max(recentPairs * 2, recentPairs * 8) : recentPairs * 2;
         List<ChatMessage> recent = summaryEnabled
-                ? messageRepository.findRecentUncompressedMessages(sessionId, summaryUpto, PageRequest.of(0, recentPairs * 2))
-                : messageRepository.findBySessionIdOrderBySequenceNoDesc(sessionId, PageRequest.of(0, recentPairs * 2));
+                ? messageRepository.findRecentUncompressedMessages(sessionId, summaryUpto, recentMessageLimit)
+                : messageRepository.findBySessionIdOrderBySequenceNoDesc(sessionId, recentMessageLimit);
         List<Map<String, String>> recentMessages = recent.stream()
                 .sorted(Comparator.comparing(ChatMessage::getSequenceNo))
                 .map(message -> Map.of("role", message.getRole(), "content", message.getContent()))
@@ -75,14 +78,29 @@ public class ChatHistoryService {
 
     @Transactional
     public void appendExchange(ChatSession session, String question, String answer) {
-        appendExchange(session, question, answer, null);
+        appendExchange(session, question, answer, List.of(), null);
     }
 
     @Transactional
     public void appendExchange(ChatSession session, String question, String answer, Consumer<String> statusConsumer) {
+        appendExchange(session, question, answer, List.of(), statusConsumer);
+    }
+
+    @Transactional
+    public void appendExchange(ChatSession session,
+                               String question,
+                               String answer,
+                               List<LangGraphAgentService.ToolTraceMessage> toolTraceMessages,
+                               Consumer<String> statusConsumer) {
         long next = messageRepository.findMaxSequenceNo(session.getId()) + 1;
-        messageRepository.save(newMessage(session, "user", question, next));
-        messageRepository.save(newMessage(session, "assistant", answer == null ? "" : answer, next + 1));
+        messageRepository.save(newMessage(session, "user", question, next++));
+        for (LangGraphAgentService.ToolTraceMessage traceMessage : toolTraceMessages) {
+            if (traceMessage == null || traceMessage.role() == null || traceMessage.content() == null) {
+                continue;
+            }
+            messageRepository.save(newMessage(session, traceMessage.role(), traceMessage.content(), next++));
+        }
+        messageRepository.save(newMessage(session, "assistant", answer == null ? "" : answer, next));
         session.setTitle(buildTitle(question));
         sessionRepository.save(session);
         compressSessionContextIfNeeded(session.getId(), statusConsumer);
@@ -160,20 +178,20 @@ public class ChatHistoryService {
                     .orElseThrow(() -> new IllegalArgumentException("会话不存在"));
             long maxSequenceNo = messageRepository.findMaxSequenceNo(sessionId);
             long summaryUpto = session.getSummaryUptoSequenceNo() == null ? 0 : session.getSummaryUptoSequenceNo();
-            long uncompressedMessageCount = maxSequenceNo - summaryUpto;
-            long contextWindowMessages = (long) recentPairs * 2;
-            long compressionBatchMessages = (long) compressAfterPairs * 2;
+            List<ChatMessage> uncompressedMessages = messageRepository.findCompressibleMessages(
+                    sessionId,
+                    summaryUpto,
+                    maxSequenceNo);
+            long uncompressedPairCount = uncompressedMessages.stream()
+                    .filter(message -> "user".equals(message.getRole()))
+                    .count();
 
-            if (uncompressedMessageCount < contextWindowMessages || compressionBatchMessages <= 0) {
+            if (uncompressedPairCount <= recentPairs || compressAfterPairs <= 0) {
                 return;
             }
 
-            long compressToSequenceNo = Math.min(summaryUpto + compressionBatchMessages, maxSequenceNo);
-            List<ChatMessage> candidates = messageRepository.findCompressibleMessages(
-                    sessionId,
-                    summaryUpto,
-                    compressToSequenceNo);
-            if (candidates.size() < compressionBatchMessages) {
+            List<ChatMessage> candidates = completeTurnsToCompress(uncompressedMessages, compressAfterPairs);
+            if (candidates.isEmpty()) {
                 return;
             }
 
@@ -209,6 +227,25 @@ public class ChatHistoryService {
         }
     }
 
+    private List<ChatMessage> completeTurnsToCompress(List<ChatMessage> messages, int turnsToCompress) {
+        List<ChatMessage> candidates = new ArrayList<>();
+        int seenUserMessages = 0;
+        boolean currentTurnHasUser = false;
+        for (ChatMessage message : messages) {
+            candidates.add(message);
+            if ("user".equals(message.getRole())) {
+                seenUserMessages++;
+                currentTurnHasUser = true;
+            }
+            if (currentTurnHasUser
+                    && "assistant".equals(message.getRole())
+                    && seenUserMessages >= turnsToCompress) {
+                return candidates;
+            }
+        }
+        return List.of();
+    }
+
     private ChatSession requireSession(Long userId, String sessionId) {
         return sessionRepository.findByIdAndUserId(sessionId, userId)
                 .orElseThrow(() -> new IllegalArgumentException("会话不存在"));
@@ -231,15 +268,103 @@ public class ChatHistoryService {
         return clean.length() > 30 ? clean.substring(0, 30) + "..." : clean;
     }
 
-    public record SessionInfoResponse(String sessionId, int messagePairCount, long createTime, String title) {
+    @Getter
+    @AllArgsConstructor
+    public static class SessionInfoResponse {
+        private final String sessionId;
+        private final int messagePairCount;
+        private final long createTime;
+        private final String title;
+
+        public String sessionId() {
+            return sessionId;
+        }
+
+        public int messagePairCount() {
+            return messagePairCount;
+        }
+
+        public long createTime() {
+            return createTime;
+        }
+
+        public String title() {
+            return title;
+        }
     }
 
-    public record SessionSummary(String id, String title, String createdAt, String updatedAt, long messageCount) {
+    @Getter
+    @AllArgsConstructor
+    public static class SessionSummary {
+        private final String id;
+        private final String title;
+        private final String createdAt;
+        private final String updatedAt;
+        private final long messageCount;
+
+        public String id() {
+            return id;
+        }
+
+        public String title() {
+            return title;
+        }
+
+        public String createdAt() {
+            return createdAt;
+        }
+
+        public String updatedAt() {
+            return updatedAt;
+        }
+
+        public long messageCount() {
+            return messageCount;
+        }
     }
 
-    public record MessageResponse(Long id, String role, String content, String createdAt, Long sequenceNo) {
+    @Getter
+    @AllArgsConstructor
+    public static class MessageResponse {
+        private final Long id;
+        private final String role;
+        private final String content;
+        private final String createdAt;
+        private final Long sequenceNo;
+
+        public Long id() {
+            return id;
+        }
+
+        public String role() {
+            return role;
+        }
+
+        public String content() {
+            return content;
+        }
+
+        public String createdAt() {
+            return createdAt;
+        }
+
+        public Long sequenceNo() {
+            return sequenceNo;
+        }
     }
 
-    public record PromptContext(String summary, List<Map<String, String>> recentMessages) {
+    @Getter
+    @AllArgsConstructor
+    public static class PromptContext {
+        private final String summary;
+        private final List<Map<String, String>> recentMessages;
+
+        public String summary() {
+            return summary;
+        }
+
+        public List<Map<String, String>> recentMessages() {
+            return recentMessages;
+        }
     }
 }
