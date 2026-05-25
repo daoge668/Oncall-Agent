@@ -14,7 +14,6 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.ZoneId;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -27,11 +26,8 @@ public class ChatHistoryService {
     private final ChatMessageRepository messageRepository;
     private final ChatService chatService;
 
-    @Value("${chat.context.recent-pairs}")
-    private int recentPairs;
-
-    @Value("${chat.context.compress-after-pairs}")
-    private int compressAfterPairs;
+    @Value("${chat.context.compress-threshold-messages}")
+    private int compressThresholdMessages;
 
     @Value("${chat.context.summary-max-token}")
     private int summaryMaxToken;
@@ -61,16 +57,14 @@ public class ChatHistoryService {
     @Transactional(readOnly = true)
     public PromptContext loadPromptContext(String sessionId) {
         ChatSession session = sessionRepository.findById(sessionId)
-                .orElseThrow(() -> new IllegalArgumentException("会话不存在"));
+                .orElseThrow(() -> new IllegalArgumentException("Session not found"));
         long summaryUpto = summaryEnabled && session.getSummaryUptoSequenceNo() != null
                 ? session.getSummaryUptoSequenceNo()
                 : 0L;
-        int recentMessageLimit = summaryEnabled ? Math.max(recentPairs * 2, recentPairs * 8) : recentPairs * 2;
         List<ChatMessage> recent = summaryEnabled
-                ? messageRepository.findRecentUncompressedMessages(sessionId, summaryUpto, recentMessageLimit)
-                : messageRepository.findBySessionIdOrderBySequenceNoDesc(sessionId, recentMessageLimit);
+                ? messageRepository.findUncompressedMessages(sessionId, summaryUpto)
+                : messageRepository.findBySessionIdAndSequenceNoGreaterThanOrderBySequenceNoAsc(sessionId, 0L);
         List<Map<String, String>> recentMessages = recent.stream()
-                .sorted(Comparator.comparing(ChatMessage::getSequenceNo))
                 .map(message -> Map.of("role", message.getRole(), "content", message.getContent()))
                 .toList();
         return new PromptContext(summaryEnabled ? session.getSummary() : null, recentMessages);
@@ -159,7 +153,7 @@ public class ChatHistoryService {
 
     private ChatSession createSession(Long userId, String sessionId, String firstQuestion) {
         User user = userRepository.findById(userId)
-                .orElseThrow(() -> new IllegalArgumentException("用户不存在"));
+                .orElseThrow(() -> new IllegalArgumentException("User not found"));
         ChatSession session = new ChatSession();
         session.setId(sessionId);
         session.setUser(user);
@@ -169,53 +163,48 @@ public class ChatHistoryService {
     }
 
     private void compressSessionContextIfNeeded(String sessionId, Consumer<String> statusConsumer) {
-        if (!summaryEnabled) {
+        if (!summaryEnabled || compressThresholdMessages <= 0) {
             return;
         }
 
         try {
             ChatSession session = sessionRepository.findById(sessionId)
-                    .orElseThrow(() -> new IllegalArgumentException("会话不存在"));
-            long maxSequenceNo = messageRepository.findMaxSequenceNo(sessionId);
+                    .orElseThrow(() -> new IllegalArgumentException("Session not found"));
             long summaryUpto = session.getSummaryUptoSequenceNo() == null ? 0 : session.getSummaryUptoSequenceNo();
-            List<ChatMessage> uncompressedMessages = messageRepository.findCompressibleMessages(
-                    sessionId,
-                    summaryUpto,
-                    maxSequenceNo);
-            long uncompressedPairCount = uncompressedMessages.stream()
-                    .filter(message -> "user".equals(message.getRole()))
-                    .count();
+            List<ChatMessage> uncompressedMessages = messageRepository.findUncompressedMessages(sessionId, summaryUpto);
 
-            if (uncompressedPairCount <= recentPairs || compressAfterPairs <= 0) {
-                return;
+            while (uncompressedMessages.size() >= compressThresholdMessages) {
+                List<ChatMessage> candidates = completeTurnsToCompressByMessageThreshold(
+                        uncompressedMessages,
+                        compressThresholdMessages);
+                if (candidates.isEmpty()) {
+                    return;
+                }
+
+                List<Map<String, String>> messagesToSummarize = candidates.stream()
+                        .map(message -> Map.of("role", message.getRole(), "content", message.getContent()))
+                        .toList();
+                notifyStatus(statusConsumer, String.format(
+                        "Context window reached; compressing %d completed messages.",
+                        candidates.size()));
+                String newSummary = chatService.summarizeContext(session.getSummary(), messagesToSummarize, summaryMaxToken);
+                if (newSummary == null || newSummary.isBlank()) {
+                    notifyStatus(statusConsumer, "Context compression produced no valid summary; this reply was saved.");
+                    return;
+                }
+
+                long lastCompressedSequence = candidates.get(candidates.size() - 1).getSequenceNo();
+                session.setSummary(newSummary.trim());
+                session.setSummaryUptoSequenceNo(lastCompressedSequence);
+                sessionRepository.save(session);
+                notifyStatus(statusConsumer, String.format(
+                        "Context compression completed through message %d.",
+                        lastCompressedSequence));
+
+                uncompressedMessages = messageRepository.findUncompressedMessages(sessionId, lastCompressedSequence);
             }
-
-            List<ChatMessage> candidates = completeTurnsToCompress(uncompressedMessages, compressAfterPairs);
-            if (candidates.isEmpty()) {
-                return;
-            }
-
-            List<Map<String, String>> messagesToSummarize = candidates.stream()
-                    .map(message -> Map.of("role", message.getRole(), "content", message.getContent()))
-                    .toList();
-            notifyStatus(statusConsumer, String.format(
-                    "达到上下文窗口，正在压缩较早 %d 轮对话...",
-                    compressAfterPairs));
-            String newSummary = chatService.summarizeContext(session.getSummary(), messagesToSummarize, summaryMaxToken);
-            if (newSummary == null || newSummary.isBlank()) {
-                notifyStatus(statusConsumer, "背景信息压缩未生成有效摘要，本轮回复已保存。");
-                return;
-            }
-
-            long lastCompressedSequence = candidates.get(candidates.size() - 1).getSequenceNo();
-            session.setSummary(newSummary.trim());
-            session.setSummaryUptoSequenceNo(lastCompressedSequence);
-            sessionRepository.save(session);
-            notifyStatus(statusConsumer, String.format(
-                    "背景信息压缩完成，摘要已覆盖到第 %d 条消息。",
-                    lastCompressedSequence));
         } catch (Exception e) {
-            notifyStatus(statusConsumer, "背景信息压缩失败，本轮回复已保存，下一轮会继续尝试。");
+            notifyStatus(statusConsumer, "Context compression failed; this reply was saved and compression will retry later.");
             org.slf4j.LoggerFactory.getLogger(ChatHistoryService.class)
                     .warn("Failed to compress chat context for session {}", sessionId, e);
         }
@@ -227,28 +216,41 @@ public class ChatHistoryService {
         }
     }
 
-    private List<ChatMessage> completeTurnsToCompress(List<ChatMessage> messages, int turnsToCompress) {
-        List<ChatMessage> candidates = new ArrayList<>();
-        int seenUserMessages = 0;
-        boolean currentTurnHasUser = false;
-        for (ChatMessage message : messages) {
-            candidates.add(message);
-            if ("user".equals(message.getRole())) {
-                seenUserMessages++;
-                currentTurnHasUser = true;
-            }
-            if (currentTurnHasUser
-                    && "assistant".equals(message.getRole())
-                    && seenUserMessages >= turnsToCompress) {
-                return candidates;
+    private List<ChatMessage> completeTurnsToCompressByMessageThreshold(List<ChatMessage> messages, int threshold) {
+        int lastUserIndex = lastUserIndex(messages);
+        if (lastUserIndex <= 0) {
+            return List.of();
+        }
+        List<ChatMessage> completedMessages = messages.subList(0, lastUserIndex);
+        if (completedMessages.size() < threshold) {
+            return List.of();
+        }
+        int endExclusive = completedTurnEndAtOrAfter(completedMessages, threshold);
+        return new ArrayList<>(completedMessages.subList(0, endExclusive));
+    }
+
+    private int lastUserIndex(List<ChatMessage> messages) {
+        for (int i = messages.size() - 1; i >= 0; i--) {
+            if ("user".equals(messages.get(i).getRole())) {
+                return i;
             }
         }
-        return List.of();
+        return -1;
+    }
+
+    private int completedTurnEndAtOrAfter(List<ChatMessage> completedMessages, int threshold) {
+        int start = Math.max(1, threshold);
+        for (int i = start; i < completedMessages.size(); i++) {
+            if ("user".equals(completedMessages.get(i).getRole())) {
+                return i;
+            }
+        }
+        return completedMessages.size();
     }
 
     private ChatSession requireSession(Long userId, String sessionId) {
         return sessionRepository.findByIdAndUserId(sessionId, userId)
-                .orElseThrow(() -> new IllegalArgumentException("会话不存在"));
+                .orElseThrow(() -> new IllegalArgumentException("Session not found"));
     }
 
     private ChatMessage newMessage(ChatSession session, String role, String content, long sequenceNo) {
@@ -262,7 +264,7 @@ public class ChatHistoryService {
 
     private String buildTitle(String question) {
         if (question == null || question.isBlank()) {
-            return "新对话";
+            return "New chat";
         }
         String clean = question.trim().replaceAll("\\s+", " ");
         return clean.length() > 30 ? clean.substring(0, 30) + "..." : clean;

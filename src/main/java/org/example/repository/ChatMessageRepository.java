@@ -16,17 +16,13 @@ public interface ChatMessageRepository {
 
     long findMaxSequenceNo(String sessionId);
 
-    List<ChatMessage> findBySessionIdOrderBySequenceNoDesc(@Param("sessionId") String sessionId, @Param("limit") int limit);
-
-    List<ChatMessage> findRecentUncompressedMessages(
+    List<ChatMessage> findBySessionIdAndSequenceNoGreaterThanOrderBySequenceNoAsc(
             @Param("sessionId") String sessionId,
-            @Param("summaryUptoSequenceNo") long summaryUptoSequenceNo,
-            @Param("limit") int limit);
+            @Param("sequenceNo") long sequenceNo);
 
-    List<ChatMessage> findCompressibleMessages(
+    List<ChatMessage> findUncompressedMessages(
             @Param("sessionId") String sessionId,
-            @Param("fromSequenceNo") long fromSequenceNo,
-            @Param("toSequenceNo") long toSequenceNo);
+            @Param("summaryUptoSequenceNo") long summaryUptoSequenceNo);
 
     int insert(ChatMessage message);
 

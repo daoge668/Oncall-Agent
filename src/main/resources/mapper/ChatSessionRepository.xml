@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.example.repository.ChatSessionRepository">
+    <resultMap id="ChatSessionResultMap" type="org.example.entity.ChatSession">
+        <id property="id" column="id"/>
+        <result property="title" column="title"/>
+        <result property="summary" column="summary"/>
+        <result property="summaryUptoSequenceNo" column="summary_upto_sequence_no"/>
+        <result property="createdAt" column="created_at"/>
+        <result property="updatedAt" column="updated_at"/>
+        <association property="user" javaType="org.example.entity.User">
+            <id property="id" column="user_id"/>
+        </association>
+    </resultMap>
+
+    <sql id="BaseColumns">
+        id, user_id, title, summary, summary_upto_sequence_no, created_at, updated_at
+    </sql>
+
+    <select id="findById" resultMap="ChatSessionResultMap">
+        select <include refid="BaseColumns"/>
+        from chat_sessions
+        where id = #{id}
+    </select>
+
+    <select id="findByUserIdOrderByUpdatedAtDesc" resultMap="ChatSessionResultMap">
+        select <include refid="BaseColumns"/>
+        from chat_sessions
+        where user_id = #{userId}
+        order by updated_at desc
+    </select>
+
+    <select id="findByIdAndUserId" resultMap="ChatSessionResultMap">
+        select <include refid="BaseColumns"/>
+        from chat_sessions
+        where id = #{id}
+          and user_id = #{userId}
+    </select>
+
+    <insert id="insert">
+        insert into chat_sessions
+            (id, user_id, title, summary, summary_upto_sequence_no, created_at, updated_at)
+        values
+            (#{id}, #{user.id}, #{title}, #{summary}, #{summaryUptoSequenceNo}, #{createdAt}, #{updatedAt})
+    </insert>
+
+    <update id="update">
+        update chat_sessions
+        set user_id = #{user.id},
+            title = #{title},
+            summary = #{summary},
+            summary_upto_sequence_no = #{summaryUptoSequenceNo},
+            updated_at = #{updatedAt}
+        where id = #{id}
+    </update>
+
+    <delete id="deleteById">
+        delete from chat_sessions
+        where id = #{id}
+    </delete>
+</mapper>

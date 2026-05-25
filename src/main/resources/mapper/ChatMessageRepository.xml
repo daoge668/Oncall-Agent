@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "https://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="org.example.repository.ChatMessageRepository">
+    <resultMap id="ChatMessageResultMap" type="org.example.entity.ChatMessage">
+        <id property="id" column="id"/>
+        <result property="role" column="role"/>
+        <result property="content" column="content"/>
+        <result property="sequenceNo" column="sequence_no"/>
+        <result property="createdAt" column="created_at"/>
+        <association property="session" javaType="org.example.entity.ChatSession">
+            <id property="id" column="session_id"/>
+        </association>
+    </resultMap>
+
+    <sql id="BaseColumns">
+        id, session_id, role, content, sequence_no, created_at
+    </sql>
+
+    <select id="findBySessionIdOrderBySequenceNoAsc" resultMap="ChatMessageResultMap">
+        select <include refid="BaseColumns"/>
+        from chat_messages
+        where session_id = #{sessionId}
+        order by sequence_no asc
+    </select>
+
+    <select id="countBySessionId" resultType="long">
+        select count(1)
+        from chat_messages
+        where session_id = #{sessionId}
+    </select>
+
+    <delete id="deleteBySessionId">
+        delete from chat_messages
+        where session_id = #{sessionId}
+    </delete>
+
+    <select id="findMaxSequenceNo" resultType="long">
+        select coalesce(max(sequence_no), 0)
+        from chat_messages
+        where session_id = #{sessionId}
+    </select>
+
+    <select id="findBySessionIdAndSequenceNoGreaterThanOrderBySequenceNoAsc" resultMap="ChatMessageResultMap">
+        select <include refid="BaseColumns"/>
+        from chat_messages
+        where session_id = #{sessionId}
+          and sequence_no > #{sequenceNo}
+        order by sequence_no asc
+    </select>
+
+    <select id="findUncompressedMessages" resultMap="ChatMessageResultMap">
+        select <include refid="BaseColumns"/>
+        from chat_messages
+        where session_id = #{sessionId}
+          and sequence_no > #{summaryUptoSequenceNo}
+        order by sequence_no asc
+    </select>
+
+    <insert id="insert" useGeneratedKeys="true" keyProperty="id">
+        insert into chat_messages (session_id, role, content, sequence_no, created_at)
+        values (#{session.id}, #{role}, #{content}, #{sequenceNo}, #{createdAt})
+    </insert>
+</mapper>

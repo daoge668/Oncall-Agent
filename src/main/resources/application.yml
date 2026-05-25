@@ -88,8 +88,7 @@ prometheus:
 
 chat:
   context:
-    recent-pairs: 5
-    compress-after-pairs: 1
+    compress-threshold-messages: 40
     summary-max-token: 12000
     summary-enabled: true
 
